@@ -1,0 +1,7 @@
+# Install CUDA-enabled torch and torchvision before this file; see doc/usage.md.
+fade-python>=1.0.0
+numpy>=1.26
+opencv-python>=4.10
+pyiqa>=0.1.15.post2
+scikit-image>=0.25
+scipy>=1.13

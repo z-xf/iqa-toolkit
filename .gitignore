@@ -1,0 +1,47 @@
+# Python bytecode and build artifacts
+__pycache__/
+*.py[oc]
+*$py.class
+build/
+dist/
+wheels/
+*.egg-info/
+.eggs/
+
+# Test, coverage, lint, and type-check caches
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Dependency/model caches
+.torch-cache/
+.uv-cache/
+
+# Generated IQA results and temporary workspaces
+outputs/
+iqa_toolkit/outputs/
+**/.matlab_tmp/
+
+# IDE and operating-system metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs and local environment overrides
+*.log
+*.pid
+.env
+.env.*
+!.env.example

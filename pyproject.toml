@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "image-quality-evaluation"
+version = "0.1.0"
+description = "Evaluate image quality metrics across multiple algorithm output folders."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fade-python>=1.0.0",
+    "numpy>=1.26",
+    "opencv-python>=4.10",
+    "pyiqa>=0.1.15.post2",
+    "scikit-image>=0.25",
+    "scipy>=1.13",
+]
+
+[project.scripts]
+iqa-eval = "iqa_toolkit.evaluate_iqa:main"
+
+[tool.setuptools.packages.find]
+include = ["iqa_toolkit*"]
+
+[tool.setuptools.package-data]
+iqa_toolkit = [
+    "matlab/*.m",
+    "vendor/*.md",
+    "vendor/biqme/*",
+    "vendor/pppc/*",
+]
