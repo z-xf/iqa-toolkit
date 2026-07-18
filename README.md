@@ -9,10 +9,7 @@ Detailed installation, MATLAB setup, CLI options, and output descriptions are in
 The core input form is `--algorithm method=image_path`. Repeat it to compare multiple methods:
 
 ```powershell
-.venv\Scripts\python.exe -m iqa_toolkit.evaluate_iqa `
-  --algorithm methodA=D:\pathA\to\images `
-  --algorithm methodB=D:\pathB\to\images ``
-  --metrics fade musiq brisque entropy niqe maniqa liqe `
+.venv\Scripts\python.exe -m iqa_toolkit.evaluate_iqa --algorithm methodA=D:\pathA\to\images --algorithm methodB=D:\pathB\to\images --metrics fade musiq brisque entropy niqe maniqa liqe
   --device cuda
 ```
 

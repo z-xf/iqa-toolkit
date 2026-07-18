@@ -31,6 +31,11 @@ PYIQA_IMAGE_METRICS = {"musiq", "brisque", "niqe", "maniqa", "liqe"}
 MATLAB_METRICS = {"biqme", "pm25"}
 DATASET_METRICS = {"fid"}
 METRIC_ALIASES = {"pm2.5": "pm25", "pm2_5": "pm25"}
+METRIC_MIN_IMAGE_SIZES = {
+    "fade": (8, 8),
+    "niqe": (96, 96),
+    "liqe": (224, 224),
+}
 PACKAGE_DIR = Path(__file__).resolve().parent
 MATLAB_RUNNER_DIR = PACKAGE_DIR / "matlab"
 VENDOR_DIR = PACKAGE_DIR / "vendor"
@@ -260,18 +265,28 @@ class MetricComputer:
 
         scores: dict[str, float] = {}
         for metric in self.image_metrics:
+            metric_image = pad_image_to_metric_minimum(metric, rgb_uint8)
+            if metric_image is not rgb_uint8:
+                original_height, original_width = rgb_uint8.shape[:2]
+                padded_height, padded_width = metric_image.shape[:2]
+                print(
+                    f"    Padding {image_path.name} for {metric.upper()}: "
+                    f"{original_width}x{original_height} -> "
+                    f"{padded_width}x{padded_height}"
+                )
+
             if metric == "fade":
                 assert self.fade_fn is not None
-                scores[metric] = float(self.fade_fn(rgb_uint8))
+                scores[metric] = float(self.fade_fn(metric_image))
             elif metric == "biqme" and self.biqme_fn is not None:
-                scores[metric] = float(self.biqme_fn(rgb_uint8))
+                scores[metric] = float(self.biqme_fn(metric_image))
             elif metric in MATLAB_METRICS:
                 path_key = str(image_path.resolve())
                 scores[metric] = self.matlab_scores[path_key][metric]
             elif metric in PYIQA_IMAGE_METRICS:
-                scores[metric] = self._compute_pyiqa(metric, rgb_uint8)
+                scores[metric] = self._compute_pyiqa(metric, metric_image)
             elif metric == "entropy":
-                scores[metric] = compute_channel_entropy(rgb_uint8)
+                scores[metric] = compute_channel_entropy(metric_image)
             else:
                 raise ValueError(f"Unsupported metric: {metric}")
 
@@ -340,6 +355,39 @@ def compute_channel_entropy(rgb_uint8: np.ndarray) -> float:
         ) from exc
 
     return float(np.mean([shannon_entropy(rgb_uint8[..., channel]) for channel in range(3)]))
+
+
+def is_image_size_valid(metric: str, image: np.ndarray) -> bool:
+    """Return whether an HWC image satisfies a metric's known minimum size."""
+    if image.ndim < 2:
+        raise ValueError(f"Expected an image with at least 2 dimensions, got {image.shape}")
+
+    requirement = METRIC_MIN_IMAGE_SIZES.get(normalize_metric_name(metric))
+    if requirement is None:
+        return True
+
+    minimum_height, minimum_width = requirement
+    height, width = image.shape[:2]
+    return height >= minimum_height and width >= minimum_width
+
+
+def pad_image_to_metric_minimum(metric: str, image: np.ndarray) -> np.ndarray:
+    """Symmetrically pad an HWC image to a metric's known minimum size."""
+    if is_image_size_valid(metric, image):
+        return image
+
+    minimum_height, minimum_width = METRIC_MIN_IMAGE_SIZES[normalize_metric_name(metric)]
+    height, width = image.shape[:2]
+    height_padding = max(0, minimum_height - height)
+    width_padding = max(0, minimum_width - width)
+    top = height_padding // 2
+    bottom = height_padding - top
+    left = width_padding // 2
+    right = width_padding - left
+
+    padding = [(top, bottom), (left, right)]
+    padding.extend((0, 0) for _ in range(image.ndim - 2))
+    return np.pad(image, padding, mode="symmetric")
 
 
 def normalize_metric_name(value: str) -> str:

@@ -15,8 +15,7 @@ Install CUDA-enabled PyTorch first, then install the project dependencies into
 the same environment:
 
 ```powershell
-uv pip install --python .venv\Scripts\python.exe `
-  --index-url https://download.pytorch.org/whl/cu128 torch torchvision
+uv pip install --python .venv\Scripts\python.exe --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 ```
 
@@ -99,19 +98,38 @@ used by the reference code, so Statistics and Machine Learning Toolbox is not
 required. Use `--biqme-callable module:function` to replace the MATLAB BIQME
 implementation with a Python callable that accepts an RGB `uint8` NumPy array.
 
+## Small Images
+
+The evaluator checks known minimum dimensions independently for each selected
+metric. Images below a minimum are padded symmetrically before that metric is
+computed; the source image and the input used by other metrics are unchanged.
+
+| Metric | Minimum height and width |
+| --- | --- |
+| FADE | 8 x 8 |
+| NIQE | 96 x 96 |
+| LIQE | 224 x 224 |
+
+Padding is split evenly across opposite edges, with an extra pixel placed on
+the bottom or right when needed. Each adjustment is printed as
+`original_width x original_height -> padded_width x padded_height`. MANIQA and
+FID retain their upstream resizing behavior. Although padding prevents invalid
+tensor shapes, it can influence an IQA score and should be reported with the
+evaluation protocol.
+
 ## Options
 
-| Option | Purpose |
-| --- | --- |
-| `--metrics ...` | Select any of `fade musiq brisque entropy biqme pm25 niqe fid maniqa liqe`; `pm2.5` is an alias for `pm25`. |
-| `--device auto|cpu|cuda` | Select the device for `pyiqa` metrics. |
-| `--recursive` | Search algorithm folders recursively. |
-| `--progress-every N` | Print progress every N images; use `0` for algorithm-level output only. |
-| `--save-every N` | Checkpoint the per-image CSV every N images; use `0` to save only at completion. |
-| `--limit N` | Evaluate at most N images per algorithm for smoke tests; unavailable with FID. |
-| `--fade-callable module:function` | Override the installed FADE callable. |
-| `--biqme-callable module:function` | Override the bundled MATLAB BIQME implementation. |
-| `--output-dir PATH` | Select the results folder; default is `outputs`. |
+| Option                               | Purpose                                                                                                          |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `--metrics ...`                    | Select any of`fade musiq brisque entropy biqme pm25 niqe fid maniqa liqe`; `pm2.5` is an alias for `pm25`. |
+| `--device auto                       | cpu                                                                                                              |
+| `--recursive`                      | Search algorithm folders recursively.                                                                            |
+| `--progress-every N`               | Print progress every N images; use`0` for algorithm-level output only.                                         |
+| `--save-every N`                   | Checkpoint the per-image CSV every N images; use`0` to save only at completion.                                |
+| `--limit N`                        | Evaluate at most N images per algorithm for smoke tests; unavailable with FID.                                   |
+| `--fade-callable module:function`  | Override the installed FADE callable.                                                                            |
+| `--biqme-callable module:function` | Override the bundled MATLAB BIQME implementation.                                                                |
+| `--output-dir PATH`                | Select the results folder; default is`outputs`.                                                                |
 
 Run `iqa-eval --help` after installing the project, or use:
 
