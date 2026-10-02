@@ -19,7 +19,7 @@ uv pip install --python .venv\Scripts\python.exe --index-url https://download.py
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 ```
 
-Confirm that the CUDA build is active:
+Confirm that the CUDA build is active:pt
 
 ```powershell
 .venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name())"
@@ -105,10 +105,10 @@ metric. Images below a minimum are padded symmetrically before that metric is
 computed; the source image and the input used by other metrics are unchanged.
 
 | Metric | Minimum height and width |
-| --- | --- |
-| FADE | 8 x 8 |
-| NIQE | 96 x 96 |
-| LIQE | 224 x 224 |
+| ------ | ------------------------ |
+| FADE   | 8 x 8                    |
+| NIQE   | 96 x 96                  |
+| LIQE   | 224 x 224                |
 
 Padding is split evenly across opposite edges, with an extra pixel placed on
 the bottom or right when needed. Each adjustment is printed as
@@ -125,7 +125,8 @@ evaluation protocol.
 | `--device auto                       | cpu                                                                                                              |
 | `--recursive`                      | Search algorithm folders recursively.                                                                            |
 | `--progress-every N`               | Print progress every N images; use`0` for algorithm-level output only.                                         |
-| `--save-every N`                   | Checkpoint the per-image CSV every N images; use`0` to save only at completion.                                |
+| `--save-per-image`                 | Write `per_image_metrics.csv`; disabled by default.                                                             |
+| `--save-every N`                   | With `--save-per-image`, checkpoint every N images; use `0` to save only at completion.                         |
 | `--limit N`                        | Evaluate at most N images per algorithm for smoke tests; unavailable with FID.                                   |
 | `--fade-callable module:function`  | Override the installed FADE callable.                                                                            |
 | `--biqme-callable module:function` | Override the bundled MATLAB BIQME implementation.                                                                |
@@ -139,10 +140,11 @@ Run `iqa-eval --help` after installing the project, or use:
 
 ## Outputs
 
-- `per_image_metrics.csv` contains one row per image and excludes FID.
+- `per_image_metrics.csv` is created only with `--save-per-image`; it contains one row per image and excludes FID.
 - `summary_metrics.csv` contains averages and folder-level FID per algorithm.
 - `summary_metrics.json` contains the same algorithm summaries as JSON.
 
-The program checkpoints `per_image_metrics.csv` during long runs according to
-`--save-every`. Generated outputs and temporary MATLAB workspaces are ignored by
-Git.
+When `--save-per-image` is enabled, the program checkpoints its CSV according
+to `--save-every`. Checkpoints append only newly evaluated rows instead of
+rewriting prior results. Generated outputs and temporary MATLAB workspaces are
+ignored by Git.

@@ -450,9 +450,15 @@ def evaluate_algorithms(
     checkpoint_path: Path | None = None,
     checkpoint_fields: Sequence[str] | None = None,
     save_every: int = 100,
+    retain_per_image_rows: bool = True,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     per_image_rows: list[dict[str, object]] = []
+    checkpoint_rows: list[dict[str, object]] = []
     summary_rows: list[dict[str, object]] = []
+    checkpoint_enabled = checkpoint_path is not None and checkpoint_fields is not None
+
+    if checkpoint_enabled and save_every > 0:
+        write_csv(checkpoint_path, (), checkpoint_fields)
 
     for algorithm in algorithms:
         image_paths = list_images(algorithm.path, recursive)
@@ -479,18 +485,21 @@ def evaluate_algorithms(
                 "path": str(image_path),
             }
             row.update(scores)
-            per_image_rows.append(row)
+            if retain_per_image_rows:
+                per_image_rows.append(row)
+            if checkpoint_enabled:
+                checkpoint_rows.append(row)
 
             for metric, score in scores.items():
                 metric_values[metric].append(score)
 
             if (
-                checkpoint_path is not None
-                and checkpoint_fields is not None
+                checkpoint_enabled
                 and save_every > 0
-                and len(per_image_rows) % save_every == 0
+                and len(checkpoint_rows) >= save_every
             ):
-                write_csv(checkpoint_path, per_image_rows, checkpoint_fields)
+                append_csv(checkpoint_path, tuple(checkpoint_rows), checkpoint_fields)
+                checkpoint_rows.clear()
 
         summary = {"algorithm": algorithm.name, "count": len(image_paths)}
         summary.update({metric: mean_finite(values) for metric, values in metric_values.items()})
@@ -513,6 +522,17 @@ def evaluate_algorithms(
         )
         print(f"  Average: {summary_text}")
 
+        if checkpoint_enabled and save_every > 0 and checkpoint_rows:
+            append_csv(checkpoint_path, tuple(checkpoint_rows), checkpoint_fields)
+            checkpoint_rows.clear()
+
+    if checkpoint_enabled:
+        if save_every > 0:
+            if checkpoint_rows:
+                append_csv(checkpoint_path, tuple(checkpoint_rows), checkpoint_fields)
+        else:
+            write_csv(checkpoint_path, checkpoint_rows, checkpoint_fields)
+
     return per_image_rows, summary_rows
 
 
@@ -521,6 +541,15 @@ def write_csv(path: Path, rows: Sequence[dict[str, object]], fieldnames: Sequenc
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
+        writer.writerows(rows)
+
+
+def append_csv(path: Path, rows: Sequence[dict[str, object]], fieldnames: Sequence[str]) -> None:
+    if not rows:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
         writer.writerows(rows)
 
 
@@ -610,10 +639,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print progress every N images. Use 0 for algorithm-level output only. Default: 100",
     )
     parser.add_argument(
+        "--save-per-image",
+        action="store_true",
+        help="Write per_image_metrics.csv. Disabled by default.",
+    )
+    parser.add_argument(
         "--save-every",
         type=int,
         default=100,
-        help="Checkpoint per-image CSV every N processed images. Use 0 to save only at the end. Default: 100",
+        help=(
+            "With --save-per-image, checkpoint its CSV every N images. "
+            "Use 0 to save only at completion. Default: 100"
+        ),
     )
     parser.add_argument(
         "--limit",
@@ -652,7 +689,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"PyTorch device: {computer.device}")
         metric_fields = list(computer.metrics)
         per_image_fields = ["algorithm", "image", "path", *computer.image_metrics]
-        per_image_rows, summary_rows = evaluate_algorithms(
+        _, summary_rows = evaluate_algorithms(
             algorithms,
             computer,
             args.recursive,
@@ -661,18 +698,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             max(1, args.fid_batch_size),
             max(0, args.fid_num_workers),
             args.limit if args.limit is None else max(0, args.limit),
-            args.output_dir / "per_image_metrics.csv",
-            per_image_fields,
+            args.output_dir / "per_image_metrics.csv" if args.save_per_image else None,
+            per_image_fields if args.save_per_image else None,
             max(0, args.save_every),
+            retain_per_image_rows=False,
         )
     except MetricUnavailable as exc:
         parser.exit(2, f"error: {exc}\n")
 
-    write_csv(
-        args.output_dir / "per_image_metrics.csv",
-        per_image_rows,
-        per_image_fields,
-    )
     write_csv(
         args.output_dir / "summary_metrics.csv",
         summary_rows,
@@ -682,7 +715,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     with (args.output_dir / "summary_metrics.json").open("w", encoding="utf-8") as handle:
         json.dump(summary_rows, handle, indent=2)
 
-    print(f"\nSaved per-image and summary results to: {args.output_dir}")
+    result_kinds = "per-image and summary" if args.save_per_image else "summary"
+    print(f"\nSaved {result_kinds} results to: {args.output_dir}")
     return 0
 
 

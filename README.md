@@ -1,6 +1,6 @@
 # Image Quality Evaluation Toolkit
 
-A general-purpose command-line toolkit for comparing image folders produced by multiple algorithms. It computes per-image no-reference metrics and dataset-level FID, then writes CSV and JSON summaries.
+A general-purpose command-line toolkit for comparing image folders produced by multiple algorithms. It computes no-reference metrics and dataset-level FID, then writes CSV and JSON summaries. Per-image CSV output is available as an opt-in.
 
 Detailed installation, MATLAB setup, CLI options, and output descriptions are in [doc/usage.md](doc/usage.md).
 
@@ -12,6 +12,8 @@ The core input form is `--algorithm method=image_path`. Repeat it to compare mul
 .venv\Scripts\python.exe -m iqa_toolkit.evaluate_iqa --algorithm methodA=D:\pathA\to\images --algorithm methodB=D:\pathB\to\images --metrics fade musiq brisque entropy niqe maniqa liqe
   --device cuda
 ```
+
+Add `--save-per-image` when individual image scores are needed.
 
 ## Metrics And Citations
 
