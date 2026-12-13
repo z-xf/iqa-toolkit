@@ -62,6 +62,33 @@ algorithm:
   --metrics niqe maniqa liqe
 ```
 
+## Execution and Progress
+
+Each stage visits all nonempty folders in input order. Only selected metrics run:
+
+1. MATLAB computes BIQME and PM2.5 together in one batch per folder.
+2. FADE and Entropy share a single CPU pass. A Python BIQME override joins this pass.
+3. Each PyIQA image metric runs separately in the order given to `--metrics`.
+   The evaluator loads one model, processes every folder, then releases the model
+   before loading the next one. This applies to both CUDA and CPU.
+4. FID runs last, once per folder against the reference set.
+
+The CLI keeps the requested column order even when the execution order differs.
+Each PyIQA pass rereads the images rather than caching decoded pixels. This
+limits model memory use but can cost more time on slow storage.
+
+For example, a progress line might look like this:
+
+```text
+[method_a] LIQE 100/400 | elapsed 5.00s | 20.00 img/s | ETA 15.0s
+```
+
+Counters report completed images. Elapsed time, throughput, and ETA apply only
+to the current folder and stage. Model loading is timed separately. Shared
+passes also report individual metric times excluding shared image reads.
+FID uses PyIQA's own batch progress. Use `--progress-every 0` to suppress
+stage progress and padding notices.
+
 ## FID
 
 FID is computed once per algorithm folder, not once per image. Every algorithm
@@ -121,10 +148,10 @@ evaluation protocol.
 
 | Option                               | Purpose                                                                                                          |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `--metrics ...`                    | Select any of`fade musiq brisque entropy biqme pm25 niqe fid maniqa liqe`; `pm2.5` is an alias for `pm25`. |
-| `--device auto                       | cpu                                                                                                              |
+| `--metrics ...`                    | Select any of `fade musiq brisque entropy biqme pm25 niqe fid maniqa liqe`; `pm2.5` is an alias for `pm25`. |
+| `--device DEVICE`                  | Run PyIQA on `auto` (default), `cpu`, or `cuda`. |
 | `--recursive`                      | Search algorithm folders recursively.                                                                            |
-| `--progress-every N`               | Print progress every N images; use`0` for algorithm-level output only.                                         |
+| `--progress-every N`               | Report progress and ETA every N images per stage (default 100); use `0` for algorithm-level output only. |
 | `--save-per-image`                 | Write `per_image_metrics.csv`; disabled by default.                                                             |
 | `--save-every N`                   | With `--save-per-image`, checkpoint every N images; use `0` to save only at completion.                         |
 | `--limit N`                        | Evaluate at most N images per algorithm for smoke tests; unavailable with FID.                                   |
@@ -144,7 +171,8 @@ Run `iqa-eval --help` after installing the project, or use:
 - `summary_metrics.csv` contains averages and folder-level FID per algorithm.
 - `summary_metrics.json` contains the same algorithm summaries as JSON.
 
-When `--save-per-image` is enabled, the program checkpoints its CSV according
-to `--save-every`. Checkpoints append only newly evaluated rows instead of
-rewriting prior results. Generated outputs and temporary MATLAB workspaces are
-ignored by Git.
+With `--save-per-image`, the evaluator retains earlier score columns in memory
+until the last image-metric pass. At that point it appends complete rows every
+`--save-every` images and at folder boundaries. Until then, the CSV has only a
+header. With `--save-every 0`, the entire file is written once at completion.
+Summary-only runs discard each folder's score column after averaging it.

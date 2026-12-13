@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gc
 import importlib
 import inspect
 import json
@@ -17,9 +18,11 @@ import os
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Sequence
+from time import perf_counter
+from typing import Callable, Iterable, Iterator, Sequence
 
 import numpy as np
 
@@ -47,6 +50,21 @@ class AlgorithmSet:
     path: Path
 
 
+@dataclass
+class _Folder:
+    algorithm: AlgorithmSet
+    paths: list[Path]
+    means: dict[str, float] = field(default_factory=dict)
+    # Earlier score columns are only needed when assembling per-image rows.
+    columns: dict[str, list[float]] = field(default_factory=dict)
+
+    def summary(self, metrics: Sequence[str]) -> dict[str, object]:
+        row: dict[str, object] = {"algorithm": self.algorithm.name, "count": len(self.paths)}
+        if self.paths:
+            row.update({name: self.means[name] for name in metrics})
+        return row
+
+
 class MetricUnavailable(RuntimeError):
     """Raised when an optional IQA dependency or callable is unavailable."""
 
@@ -71,7 +89,8 @@ class MetricComputer:
         self.biqme_fn: Callable[[np.ndarray], float] | None = None
         self.matlab_metrics: tuple[str, ...] = ()
         self.matlab_scores: dict[str, dict[str, float]] = {}
-        self.pyiqa_metrics: dict[str, object] = {}
+        self._model_name: str | None = None
+        self._model: Callable | None = None
 
         if "fade" in self.metrics:
             self.fade_fn = self._load_callable(
@@ -100,14 +119,6 @@ class MetricComputer:
             for metric in self.image_metrics
             if metric in MATLAB_METRICS and not (metric == "biqme" and self.biqme_fn is not None)
         )
-
-        pyiqa_names = [
-            name
-            for name in self.metrics
-            if name in PYIQA_IMAGE_METRICS or name in DATASET_METRICS
-        ]
-        if pyiqa_names:
-            self.pyiqa_metrics = self._create_pyiqa_metrics(pyiqa_names)
 
     @staticmethod
     def _resolve_device(device: str) -> str:
@@ -151,23 +162,52 @@ class MetricComputer:
             f"Tried: {detail}"
         )
 
-    def _create_pyiqa_metrics(self, names: Sequence[str]) -> dict[str, object]:
+    def _create_model(self, name: str) -> Callable:
         try:
             import pyiqa
         except ImportError as exc:
             raise MetricUnavailable(
-                "MUSIQ/BRISQUE require pyiqa. Install it with: pip install pyiqa"
+                f"{name.upper()} requires pyiqa. Install it with: pip install pyiqa"
             ) from exc
 
-        metrics: dict[str, object] = {}
-        for name in names:
-            try:
-                metrics[name] = pyiqa.create_metric(name, device=self.device)
-            except Exception as exc:
-                raise MetricUnavailable(
-                    f"Could not initialize pyiqa metric {name!r} on {self.device}: {exc}"
-                ) from exc
-        return metrics
+        try:
+            return pyiqa.create_metric(name, device=self.device)
+        except Exception as exc:
+            raise MetricUnavailable(
+                f"Could not initialize pyiqa metric {name!r} on {self.device}: {exc}"
+            ) from exc
+
+    def _get_model(self, name: str) -> Callable:
+        if self._model_name != name or self._model is None:
+            self._release_model()
+            self._model = self._create_model(name)
+            self._model_name = name
+        return self._model
+
+    def _release_model(self) -> None:
+        if self._model is None:
+            return
+        self._model = None
+        self._model_name = None
+        # Collect cycles (e.g. module hooks) before returning unused CUDA memory.
+        gc.collect()
+        if self.device == "cuda":
+            import torch
+
+            torch.cuda.empty_cache()
+
+    @contextmanager
+    def pyiqa_stage(self, name: str, verbose: bool) -> Iterator[None]:
+        if verbose:
+            print(f"Loading {name.upper()} on {self.device}...", flush=True)
+        started = perf_counter()
+        try:
+            self._get_model(name)
+            if verbose:
+                print(f"  {name.upper()} loaded in {perf_counter() - started:.2f}s", flush=True)
+            yield
+        finally:
+            self._release_model()
 
     def prepare(self, image_paths: Sequence[Path], progress_every: int) -> None:
         self.matlab_scores = {}
@@ -248,8 +288,16 @@ class MetricComputer:
             )
         return scores
 
-    def compute(self, image_path: Path) -> dict[str, float]:
-        if not self.image_metrics:
+    def compute(
+        self,
+        image_path: Path,
+        metrics: Sequence[str] | None = None,
+        *,
+        metric_seconds: dict[str, float] | None = None,
+        show_padding: bool = True,
+    ) -> dict[str, float]:
+        metrics = self.image_metrics if metrics is None else metrics
+        if not metrics:
             return {}
         try:
             import cv2
@@ -264,9 +312,11 @@ class MetricComputer:
         rgb_uint8 = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
         scores: dict[str, float] = {}
-        for metric in self.image_metrics:
+        for metric in metrics:
+            if metric_seconds is not None:
+                started = perf_counter()
             metric_image = pad_image_to_metric_minimum(metric, rgb_uint8)
-            if metric_image is not rgb_uint8:
+            if show_padding and metric_image is not rgb_uint8:
                 original_height, original_width = rgb_uint8.shape[:2]
                 padded_height, padded_width = metric_image.shape[:2]
                 print(
@@ -289,6 +339,8 @@ class MetricComputer:
                 scores[metric] = compute_channel_entropy(metric_image)
             else:
                 raise ValueError(f"Unsupported metric: {metric}")
+            if metric_seconds is not None:
+                metric_seconds[metric] += perf_counter() - started
 
         return scores
 
@@ -299,6 +351,7 @@ class MetricComputer:
         reference_dir: Path,
         batch_size: int,
         num_workers: int,
+        verbose: bool = True,
     ) -> float:
         if metric != "fid":
             raise ValueError(f"Unsupported dataset metric: {metric}")
@@ -317,12 +370,12 @@ class MetricComputer:
             linalg.sqrtm = sqrtm_compat
 
         try:
-            score = self.pyiqa_metrics[metric](
+            score = self._get_model(metric)(
                 str(result_dir),
                 str(reference_dir),
                 batch_size=max(1, batch_size),
                 num_workers=max(0, num_workers),
-                verbose=True,
+                verbose=verbose,
             )
         except Exception as exc:
             raise MetricUnavailable(f"FID calculation failed: {exc}") from exc
@@ -342,8 +395,8 @@ class MetricComputer:
         rgb_float = rgb_uint8.astype(np.float32) / 255.0
         tensor = torch.from_numpy(rgb_float).permute(2, 0, 1).unsqueeze(0).to(self.device)
         with torch.no_grad():
-            score = self.pyiqa_metrics[metric](tensor)
-        return float(score.detach().cpu().numpy().squeeze())
+            score = self._get_model(metric)(tensor)
+        return float(score.item())
 
 
 def compute_channel_entropy(rgb_uint8: np.ndarray) -> float:
@@ -438,6 +491,81 @@ def mean_finite(values: Iterable[float]) -> float:
     return float(np.mean(finite_values)) if finite_values else float("nan")
 
 
+def _image_stages(computer: MetricComputer) -> list[tuple[str, ...]]:
+    """Share each MATLAB and CPU read, then make one pass per PyIQA model."""
+    cpu = tuple(
+        name
+        for name in computer.image_metrics
+        if name not in computer.matlab_metrics and name not in PYIQA_IMAGE_METRICS
+    )
+    stages = [group for group in (computer.matlab_metrics, cpu) if group]
+    stages.extend((name,) for name in computer.image_metrics if name in PYIQA_IMAGE_METRICS)
+    return stages
+
+
+def _run_image_stage(
+    folder: _Folder,
+    computer: MetricComputer,
+    metrics: tuple[str, ...],
+    progress_every: int,
+    keep_columns: bool,
+    record_row: Callable[[dict[str, object]], None] | None,
+) -> None:
+    total = len(folder.paths)
+    matlab = bool(metrics) and metrics == computer.matlab_metrics
+    label = f"[{folder.algorithm.name}] {' + '.join(metrics).upper()}"
+    verbose = progress_every > 0 and bool(metrics)
+    if verbose:
+        print(f"{label}: {total} image(s)", flush=True)
+    started = perf_counter()
+    if matlab:
+        computer.prepare(folder.paths, progress_every)
+
+    values: dict[str, list[float]] = {name: [] for name in metrics}
+    seconds = dict.fromkeys(metrics, 0.0) if verbose and len(metrics) > 1 and not matlab else None
+    for index, path in enumerate(folder.paths, start=1):
+        if matlab:
+            scores = computer.matlab_scores[str(path.resolve())]
+        else:
+            scores = computer.compute(path, metrics, metric_seconds=seconds, show_padding=verbose)
+        for name, score in scores.items():
+            values[name].append(score)
+
+        if record_row is not None:
+            row: dict[str, object] = {
+                "algorithm": folder.algorithm.name,
+                "image": path.name,
+                "path": str(path),
+            }
+            for name in computer.image_metrics:
+                row[name] = scores[name] if name in scores else folder.columns[name][index - 1]
+            record_row(row)
+
+        if verbose and not matlab and (index == 1 or index == total or index % progress_every == 0):
+            elapsed = max(perf_counter() - started, 1e-9)
+            rate = index / elapsed
+            print(
+                f"  {label} {index}/{total} | elapsed {elapsed:.2f}s | "
+                f"{rate:.2f} img/s | ETA {(total - index) / rate:.1f}s",
+                flush=True,
+            )
+
+    if matlab:
+        computer.matlab_scores.clear()
+    for name, column in values.items():
+        folder.means[name] = mean_finite(column)
+    if keep_columns:
+        folder.columns.update(values)
+    if verbose:
+        if matlab:
+            print(
+                f"  {label} including MATLAB startup: {perf_counter() - started:.2f}s", flush=True
+            )
+        if seconds is not None:
+            split = ", ".join(f"{name.upper()} {t:.2f}s" for name, t in seconds.items())
+            print(f"  {label} compute time excluding shared image reads: {split}", flush=True)
+
+
 def evaluate_algorithms(
     algorithms: Sequence[AlgorithmSet],
     computer: MetricComputer,
@@ -454,86 +582,91 @@ def evaluate_algorithms(
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     per_image_rows: list[dict[str, object]] = []
     checkpoint_rows: list[dict[str, object]] = []
-    summary_rows: list[dict[str, object]] = []
     checkpoint_enabled = checkpoint_path is not None and checkpoint_fields is not None
+    need_rows = checkpoint_enabled or retain_per_image_rows
+    verbose = progress_every > 0
 
-    if checkpoint_enabled and save_every > 0:
-        write_csv(checkpoint_path, (), checkpoint_fields)
+    def flush_checkpoint() -> None:
+        if checkpoint_rows and save_every > 0:
+            append_csv(checkpoint_path, tuple(checkpoint_rows), checkpoint_fields)
+            checkpoint_rows.clear()
 
+    def record_row(row: dict[str, object]) -> None:
+        if retain_per_image_rows:
+            per_image_rows.append(row)
+        if checkpoint_enabled:
+            checkpoint_rows.append(row)
+            if save_every > 0 and len(checkpoint_rows) >= save_every:
+                flush_checkpoint()
+
+    folders: list[_Folder] = []
     for algorithm in algorithms:
         image_paths = list_images(algorithm.path, recursive)
         if limit is not None:
             image_paths = image_paths[:limit]
+        folders.append(_Folder(algorithm, image_paths))
         if not image_paths:
             print(f"[WARN] No images found for {algorithm.name}: {algorithm.path}")
-            summary_rows.append({"algorithm": algorithm.name, "count": 0})
-            continue
-
-        print(f"\n[{algorithm.name}] {len(image_paths)} image(s) from {algorithm.path}")
-        if computer.matlab_metrics:
-            print(f"  MATLAB batch: {', '.join(metric.upper() for metric in computer.matlab_metrics)}")
-        computer.prepare(image_paths, progress_every)
-        metric_values = {metric: [] for metric in computer.image_metrics}
-
-        for index, image_path in enumerate(image_paths, start=1):
-            if progress_every > 0 and (index == 1 or index == len(image_paths) or index % progress_every == 0):
-                print(f"  ({index}/{len(image_paths)}) {image_path.name}")
-            scores = computer.compute(image_path)
-            row: dict[str, object] = {
-                "algorithm": algorithm.name,
-                "image": image_path.name,
-                "path": str(image_path),
-            }
-            row.update(scores)
-            if retain_per_image_rows:
-                per_image_rows.append(row)
-            if checkpoint_enabled:
-                checkpoint_rows.append(row)
-
-            for metric, score in scores.items():
-                metric_values[metric].append(score)
-
-            if (
-                checkpoint_enabled
-                and save_every > 0
-                and len(checkpoint_rows) >= save_every
-            ):
-                append_csv(checkpoint_path, tuple(checkpoint_rows), checkpoint_fields)
-                checkpoint_rows.clear()
-
-        summary = {"algorithm": algorithm.name, "count": len(image_paths)}
-        summary.update({metric: mean_finite(values) for metric, values in metric_values.items()})
-        for metric in computer.dataset_metrics:
-            assert reference_dir is not None
-            print(f"  Computing {metric.upper()} against {reference_dir}")
-            summary[metric] = computer.compute_dataset(
-                metric,
-                algorithm.path,
-                reference_dir,
-                fid_batch_size,
-                fid_num_workers,
-            )
-        summary_rows.append(summary)
-
-        summary_text = ", ".join(
-            f"{metric.upper()}={summary[metric]:.4f}"
-            for metric in computer.metrics
-            if isinstance(summary.get(metric), float) and math.isfinite(summary[metric])
-        )
-        print(f"  Average: {summary_text}")
-
-        if checkpoint_enabled and save_every > 0 and checkpoint_rows:
-            append_csv(checkpoint_path, tuple(checkpoint_rows), checkpoint_fields)
-            checkpoint_rows.clear()
-
-    if checkpoint_enabled:
-        if save_every > 0:
-            if checkpoint_rows:
-                append_csv(checkpoint_path, tuple(checkpoint_rows), checkpoint_fields)
         else:
-            write_csv(checkpoint_path, checkpoint_rows, checkpoint_fields)
+            print(f"[{algorithm.name}] {len(image_paths)} image(s) from {algorithm.path}")
 
-    return per_image_rows, summary_rows
+    active = [folder for folder in folders if folder.paths]
+    if checkpoint_enabled and (save_every > 0 or not active):
+        write_csv(checkpoint_path, (), checkpoint_fields)
+    if not active:
+        return [], [folder.summary(computer.metrics) for folder in folders]
+
+    stages = _image_stages(computer)
+    if not stages and need_rows:
+        stages.append(())  # FID-only output still includes image metadata.
+    for position, metrics in enumerate(stages):
+        final = position == len(stages) - 1
+        model = metrics[0] if metrics and metrics[0] in PYIQA_IMAGE_METRICS else None
+        with computer.pyiqa_stage(model, verbose) if model else nullcontext():
+            for folder in active:
+                _run_image_stage(
+                    folder,
+                    computer,
+                    metrics,
+                    progress_every,
+                    keep_columns=need_rows and not final,
+                    record_row=record_row if need_rows and final else None,
+                )
+                if final:
+                    folder.columns.clear()
+                    flush_checkpoint()
+
+    for metric in computer.dataset_metrics:
+        assert reference_dir is not None
+        with computer.pyiqa_stage(metric, verbose):
+            for folder in active:
+                label = f"[{folder.algorithm.name}] {metric.upper()}"
+                if verbose:
+                    print(f"{label} against {reference_dir}", flush=True)
+                started = perf_counter()
+                folder.means[metric] = computer.compute_dataset(
+                    metric,
+                    folder.algorithm.path,
+                    reference_dir,
+                    fid_batch_size,
+                    fid_num_workers,
+                    verbose=verbose,
+                )
+                if verbose:
+                    print(f"{label} elapsed {perf_counter() - started:.2f}s", flush=True)
+
+    for folder in active:
+        summary_text = ", ".join(
+            f"{name.upper()}={folder.means[name]:.4f}"
+            for name in computer.metrics
+            if math.isfinite(folder.means[name])
+        )
+        print(f"[{folder.algorithm.name}] Average: {summary_text}")
+
+    if checkpoint_enabled and save_every == 0:
+        write_csv(checkpoint_path, checkpoint_rows, checkpoint_fields)
+
+    return per_image_rows, [folder.summary(computer.metrics) for folder in folders]
 
 
 def write_csv(path: Path, rows: Sequence[dict[str, object]], fieldnames: Sequence[str]) -> None:
@@ -636,7 +769,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--progress-every",
         type=int,
         default=100,
-        help="Print progress every N images. Use 0 for algorithm-level output only. Default: 100",
+        help="Report progress and ETA every N images per stage. Use 0 for summaries only. Default: 100",
     )
     parser.add_argument(
         "--save-per-image",
@@ -648,7 +781,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=100,
         help=(
-            "With --save-per-image, checkpoint its CSV every N images. "
+            "With --save-per-image, append every N complete rows during the last image stage. "
             "Use 0 to save only at completion. Default: 100"
         ),
     )

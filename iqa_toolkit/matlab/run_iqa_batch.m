@@ -41,18 +41,23 @@ oldDir = pwd;
 directoryCleanup = onCleanup(@() cd(oldDir));
 cd(workDir);
 
+label = strjoin(upper(metrics), ' + ');
+metricSeconds = zeros(1, numel(metrics));
+batchStart = tic;
 for index = 1:numel(paths)
     imagePath = paths{index};
     try
         image = imread(imagePath);
         scores = zeros(1, numel(metrics));
         for metricIndex = 1:numel(metrics)
+            metricStart = tic;
             switch metrics(metricIndex)
                 case "biqme"
                     scores(metricIndex) = BIQME(image);
                 case "pm25"
                     scores(metricIndex) = PPPC(image);
             end
+            metricSeconds(metricIndex) = metricSeconds(metricIndex) + toc(metricStart);
         end
     catch exception
         error('iqa:MetricFailure', ...
@@ -65,8 +70,18 @@ for index = 1:numel(paths)
 
     if progressEvery > 0 && ...
             (index == 1 || index == numel(paths) || mod(index, progressEvery) == 0)
-        fprintf('[MATLAB] %d/%d %s\n', index, numel(paths), imagePath);
+        elapsed = toc(batchStart);
+        rate = index / max(elapsed, eps);
+        fprintf('[MATLAB] %s %d/%d | elapsed %.2fs | %.2f img/s | ETA %.1fs\n', ...
+            label, index, numel(paths), elapsed, rate, (numel(paths) - index) / rate);
         drawnow;
+    end
+end
+
+if progressEvery > 0 && numel(metrics) > 1
+    for metricIndex = 1:numel(metrics)
+        fprintf('[MATLAB] %s compute time excluding shared image reads: %.2fs\n', ...
+            upper(metrics(metricIndex)), metricSeconds(metricIndex));
     end
 end
 
